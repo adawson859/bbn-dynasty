@@ -52,3 +52,15 @@ and which league rules are verified versus assumed.
 - Projection, stats and game-log endpoints are undocumented and could change; failures are shown, never filled in.
 - Pending trade offers are private in Sleeper; enter them by hand in Trade Studio ("This is an offer I received").
 - The Grok connection is untested against a live key.
+
+## Football (`/football`)
+
+A second app for dynasty football leagues lives in `football/` and shares the engine in `src/model.js`.
+Open `http://localhost:5173/football/` locally, or `/football/` on the hosted site.
+
+- Enter a Sleeper **username**; every football league on that account loads, with a league switcher and an all-leagues overview.
+- Scoring, roster slots, playoff size, taxi/IR and traded picks are read per league from Sleeper's public API (read-only).
+- Values use positional replacement levels and position-specific age curves; young players are pulled toward Sleeper dynasty ADP.
+- DynastyLeagueFootball rankings can be imported as a CSV file and are shown beside the model. The app never logs in to or scrapes DLF.
+- Draft order (reverse standings vs reverse Max PF), playoff seeding and byes are **assumptions** until checked against each league's constitution.
+- `node scripts/snapshot-nfl.mjs <username>` saves a fixture for the live-data tests in `tests/football.test.js`.

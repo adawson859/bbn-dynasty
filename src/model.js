@@ -29,7 +29,9 @@ export const DEFAULTS = {
   pickRangeLow: 0.5, pickRangeHigh: 1.6, classStrength: {},
 };
 
-export const SLOT_ELIG = { PG: ['PG'], SG: ['SG'], G: ['PG', 'SG'], SF: ['SF'], PF: ['PF'], F: ['SF', 'PF'], C: ['C'], UTIL: ['PG', 'SG', 'SF', 'PF', 'C'] };
+export const SLOT_ELIG = { PG: ['PG'], SG: ['SG'], G: ['PG', 'SG'], SF: ['SF'], PF: ['PF'], F: ['SF', 'PF'], C: ['C'], UTIL: ['PG', 'SG', 'SF', 'PF', 'C'],
+  // football
+  QB: ['QB'], RB: ['RB'], WR: ['WR'], TE: ['TE'], K: ['K'], DEF: ['DEF'], FLEX: ['RB', 'WR', 'TE'], REC_FLEX: ['WR', 'TE'], WRRB_FLEX: ['RB', 'WR'], SUPER_FLEX: ['QB', 'RB', 'WR', 'TE'] };
 export const TIERS = ['Superstar', 'Star', 'Starter', 'Rotation', 'Depth'];
 
 // ---------- deterministic RNG ----------
@@ -59,8 +61,9 @@ export function scoreGame(stats, scoring) {
   return fp;
 }
 
-const AGE_CURVE = { 18: 0.62, 19: 0.7, 20: 0.78, 21: 0.85, 22: 0.91, 23: 0.955, 24: 0.985, 25: 1, 26: 1, 27: 1, 28: 1, 29: 0.99, 30: 0.97, 31: 0.94, 32: 0.9, 33: 0.85, 34: 0.79, 35: 0.72, 36: 0.64, 37: 0.55, 38: 0.46, 39: 0.38, 40: 0.3 };
-export function ageMult(age, strength = 1) {
+const AGE_CURVE_NBA = { 18: 0.62, 19: 0.7, 20: 0.78, 21: 0.85, 22: 0.91, 23: 0.955, 24: 0.985, 25: 1, 26: 1, 27: 1, 28: 1, 29: 0.99, 30: 0.97, 31: 0.94, 32: 0.9, 33: 0.85, 34: 0.79, 35: 0.72, 36: 0.64, 37: 0.55, 38: 0.46, 39: 0.38, 40: 0.3 };
+export function ageMult(age, strength = 1, curveIn) {
+  const AGE_CURVE = curveIn || AGE_CURVE_NBA; // a player may carry a position-specific curve (football)
   if (age == null) return 1;
   const a = Math.max(18, Math.min(40, age)), lo = Math.floor(a), hi = Math.ceil(a);
   const v = AGE_CURVE[lo] + (AGE_CURVE[hi] - AGE_CURVE[lo]) * (a - lo);
@@ -199,7 +202,8 @@ export function replacementLevel(players, rosteredIds, A = DEFAULTS) {
 export function tierOf(rank) { return rank <= 8 ? 'Superstar' : rank <= 24 ? 'Star' : rank <= 72 ? 'Starter' : rank <= 110 ? 'Rotation' : 'Depth'; }
 
 // Dynasty value of one player in isolation (surplus over replacement, aged and discounted).
-export function playerDynastyValue(p, repl, ctx, A = DEFAULTS, fppgOverride) {
+export function playerDynastyValue(p, replIn, ctx, A = DEFAULTS, fppgOverride) {
+  const repl = p.repl ?? replIn; // positional replacement when the sport supplies one
   const e = p.est;
   const base = fppgOverride ?? e.fppg;
   if (base == null) return 0;
@@ -207,7 +211,7 @@ export function playerDynastyValue(p, repl, ctx, A = DEFAULTS, fppgOverride) {
   let v = 0;
   for (let y = 0; y < A.horizonYears; y++) {
     const age = p.age != null ? p.age + y : null;
-    const f = base * (p.age != null ? ageMult(age, A.ageCurveStrength) / ageMult(p.age, A.ageCurveStrength) : Math.pow(0.97, y));
+    const f = base * (p.age != null ? ageMult(age, A.ageCurveStrength, p.curve) / ageMult(p.age, A.ageCurveStrength, p.curve) : Math.pow(0.97, y));
     const avail = y === 0 ? availROS(e, ctx.weeksLeft, A) : A.availHealthy * e.durability;
     const w = y === 0 ? ctx.seasonShareLeft : 1;
     // when the player is unavailable a replacement fills the slot, so absence costs only the surplus
@@ -226,8 +230,9 @@ export function valuePlayers(players, ctx, A = DEFAULTS, rookieSlots = {}) {
     p.dvHi = p.est.hi != null ? playerDynastyValue(p, repl, ctx, A, p.est.hi) : 0;
     p.dvBasis = 'Aged, discounted surplus over replacement';
   }
-  const byLock = list.filter((p) => p.est.lock != null).sort((a, b) => b.est.lock - a.est.lock);
-  byLock.forEach((p, i) => { p.prodRank = i + 1; p.tier = tierOf(i + 1); });
+  const prod = (p) => (p.repl != null ? p.est.lock - p.repl : p.est.lock);
+  const byLock = list.filter((p) => p.est.lock != null).sort((a, b) => prod(b) - prod(a));
+  byLock.forEach((p, i) => { p.prodRank = i + 1; p.tier = (ctx.tierOf || tierOf)(i + 1); });
   list.forEach((p) => { if (!p.tier) { p.tier = 'Depth'; p.prodRank = null; } });
   const sorted = list.map((p) => p.dv).sort((a, b) => b - a);
   const rankValue = (r) => { const i = clamp(r - 1, 0, sorted.length - 1); const lo = Math.floor(i), hi = Math.min(sorted.length - 1, lo + 1); return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo); };
@@ -255,8 +260,8 @@ export function teamLineup(team, lg, A = DEFAULTS, mode = 'now', yearOffset = 0)
       const healthy = A.availHealthy * e.durability, wk = typeof mode === 'number';
       // mode: 'now' | 'ros' (season average) | 'healthy' (everyone available) | k (k weeks from now, using each player's assumed return)
       const avail = yearOffset > 0 || mode === 'healthy' ? healthy : mode === 'now' ? e.availNow : wk ? (mode < e.outWeeks ? Math.min(e.availNow, healthy) : healthy) : availROS(e, lg.weeksLeft, A);
-      const age = p.age != null ? ageMult(p.age + yearOffset, A.ageCurveStrength) / ageMult(p.age, A.ageCurveStrength) : Math.pow(0.97, yearOffset);
-      const L = e.lock * age, R = lg.repl ?? 0;
+      const age = p.age != null ? ageMult(p.age + yearOffset, A.ageCurveStrength, p.curve) / ageMult(p.age, A.ageCurveStrength, p.curve) : Math.pow(0.97, yearOffset);
+      const L = e.lock * age, R = p.repl ?? lg.repl ?? 0;
       // this week: strict expected value. Rest of season / future: a replacement-level player covers absences.
       v = (mode === 'now' && yearOffset === 0) || (wk && avail < 0.5) ? L * avail : L - (1 - avail) * Math.max(0, L - R);
     }
@@ -276,7 +281,7 @@ export function teamWeekly(team, lg, A = DEFAULTS, draws = 80) {
     ps.forEach((p, i) => { const u = r(), z = r.normal(); if (u < av[i]) pool.push({ id: p.id, positions: p.positions, v: p.est.lock, z, sd: p.est.sd }); });
     const lu = optimizeLineup(pool, lg.slots);
     let s = 0;
-    for (const st of lu.starters) if (st.player) s += st.player.v + 0.75 * st.player.sd * st.player.z;
+    for (const st of lu.starters) if (st.player) s += st.player.v + (A.sdScale ?? 0.75) * st.player.sd * st.player.z;
     scores.push(s);
   }
   return { mean: mean(scores), sd: Math.max(8, sdev(scores)) };
@@ -286,11 +291,11 @@ export function teamWeekly(team, lg, A = DEFAULTS, draws = 80) {
 // This is the measure that cannot be fooled by adding two bench players to "equal" a star.
 export function teamDynastyValue(team, lg, A = DEFAULTS) {
   let total = 0; const years = [];
-  const replLineup = lg.repl * lg.slots.length;
+  const replLineup = lg.replLineup ?? lg.repl * lg.slots.length;
   for (let y = 0; y < A.horizonYears; y++) {
     const lu = teamLineup(team, lg, A, 'ros', y);
     const bench = lu.bench.filter((b) => b.v != null).sort((a, b) => b.v - a.v).slice(0, 4);
-    const depth = bench.reduce((s, b) => s + Math.max(0, b.v - lg.repl), 0) * A.depthCredit;
+    const depth = bench.reduce((s, b) => s + Math.max(0, b.v - (b.ref?.repl ?? lg.repl)), 0) * A.depthCredit;
     const w = Math.pow(A.discount, y) * (y === 0 ? lg.seasonShareLeft : 1);
     const val = (lu.total - replLineup + depth) * w * A.weeksPerSeason;
     years.push({ y, lineup: lu.total, depth, val }); total += val;
@@ -304,7 +309,7 @@ export function teamDynastyValue(team, lg, A = DEFAULTS) {
 // teams: [{rosterId, mean, sd, wins, losses, ties, pf, maxPf}] ; schedule: [[ [a,b],... ] per remaining week]
 export function simulateSeason(teams, schedule, A = DEFAULTS) {
   const r = rng(A.seed), n = teams.length, idx = new Map(teams.map((t, i) => [t.rosterId, i]));
-  const nPO = Math.min(4, n), nLot = n - nPO, odds = A.lotteryOdds.slice(0, nLot);
+  const nPO = Math.min(A.playoffTeams ?? 4, n), nLot = n - nPO, odds = A.lotteryOdds.slice(0, nLot);
   const out = teams.map(() => ({ wins: 0, playoff: 0, slot: new Array(n).fill(0), lotRank: new Array(nLot).fill(0), maxPf: 0, pf: 0, champ: 0 }));
   const sims = A.sims;
   for (let s = 0; s < sims; s++) {
@@ -326,16 +331,20 @@ export function simulateSeason(teams, schedule, A = DEFAULTS) {
     const game = (a, b, k) => (draw(a, k) >= draw(b, k) ? [a, b] : [b, a]), K = schedule.length;
     let places;
     if (nPO === 4) { const [w1, l1] = game(po[0], po[3], K), [w2, l2] = game(po[1], po[2], K); const [c, ru] = game(w1, w2, K + 1), [t3, t4] = game(l1, l2, K + 1); places = [c, ru, t3, t4]; }
-    else places = po;
+    else if (nPO === 6) { // top two seeds get a bye
+      const [wa, la] = game(po[2], po[5], K), [wb, lb] = game(po[3], po[4], K);
+      const [f1, s1] = game(po[0], wb, K + 1), [f2, s2] = game(po[1], wa, K + 1);
+      const [c, ru] = game(f1, f2, K + 2), [t3, t4] = game(s1, s2, K + 2), [t5, t6] = game(la, lb, K + 1); places = [c, ru, t3, t4, t5, t6];
+    } else places = po;
     const slotOf = new Array(n).fill(0);
     places.forEach((t, k) => { slotOf[t] = n - k; }); // champion picks last
     // lottery: lowest Max PF gets the best odds
-    const ranked = [...lot].sort((a, b) => mp[a] - mp[b]);
+    const ranked = A.lotteryMode === 'reverse-record' ? [...lot].reverse() : [...lot].sort((a, b) => mp[a] - mp[b]);
     ranked.forEach((t, k) => { out[t].lotRank[k]++; });
     let pool = ranked.map((t, k) => ({ t, o: odds[k] ?? 0 }));
     for (let pick = 1; pick <= nLot; pick++) {
       let chosen = 0;
-      if (pick === 1 || A.lotteryMode === 'sequential') {
+      if ((pick === 1 || A.lotteryMode === 'sequential') && A.lotteryMode !== 'reverse-record' && A.lotteryMode !== 'reverse-maxpf') {
         const tot = pool.reduce((x, q) => x + q.o, 0); let u = r() * tot;
         for (let k = 0; k < pool.length; k++) { u -= pool[k].o; if (u <= 0) { chosen = k; break; } }
       }
@@ -453,13 +462,14 @@ export function evaluateTrade(lg, trade, A = DEFAULTS, base) {
       depth: { benchTop3Before: top3(benchB), benchTop3After: top3(benchA), rosterBefore: tb.playerIds.length, rosterAfter: ta.playerIds.length }, wouldStart, forecast: { before: sB, after: sA }, flags: [],
     };
     // star-for-depth detection
-    const gaveSorted = [...gaveP].sort((a, b) => b.est.lock - a.est.lock), star = gaveSorted[0];
-    const bestBack = Math.max(0, ...gotP.map((p) => p.est.lock || 0));
+    const pos_ = gaveP.concat(gotP).some((p) => p.repl != null), m_ = (p) => (pos_ ? (p.est.lock || 0) - (p.repl || 0) : p.est.lock || 0), fl = A.fpLabel || 'locked FP';
+    const gaveSorted = [...gaveP].sort((a, b) => m_(b) - m_(a)), star = gaveSorted[0];
+    const bestBack = Math.max(0, ...gotP.map(m_));
     const nGet = gotP.length + gotPk.length, nGive = gaveP.length + gavePk.length;
-    if (star && (star.tier === 'Superstar' || star.tier === 'Star') && nGet > nGive && bestBack < 0.9 * star.est.lock) {
+    if (star && (star.tier === 'Superstar' || star.tier === 'Star') && nGet > nGive && bestBack < (pos_ ? 0.75 : 0.9) * m_(star)) {
       const nonStart = wouldStart.filter((w) => !w.starts).length;
       const looksEven = rawGet >= 0.9 * rawGive;
-      res.flags.push({ type: 'star-for-depth', severity: res.lineupRos.delta < 0 ? 'high' : 'medium', text: `Star-for-depth: ${tb.name} sends ${star.name} (${star.tier}, ${star.est.lock.toFixed(1)} locked FP) for ${nGet} lesser pieces; best player back is ${bestBack.toFixed(1)}. ${looksEven ? `Summed value looks ${rawGet >= rawGive ? 'even or better' : 'close'} (${rawGet.toFixed(0)} vs ${rawGive.toFixed(0)}), but ` : ''}the starting lineup changes by ${res.lineupRos.delta >= 0 ? '+' : ''}${res.lineupRos.delta.toFixed(1)} FP/week${nonStart ? ` and ${nonStart} of ${gotP.length} incoming players would not start` : ''}. One lineup slot cannot be filled by two bench players.` });
+      res.flags.push({ type: 'star-for-depth', severity: res.lineupRos.delta < 0 ? 'high' : 'medium', text: `Star-for-depth: ${tb.name} sends ${star.name} (${star.tier}, ${pos_ ? '+' + m_(star).toFixed(1) + ' over replacement' : star.est.lock.toFixed(1) + ' ' + fl}) for ${nGet} lesser pieces; best player back is ${pos_ ? '+' : ''}${bestBack.toFixed(1)}. ${looksEven ? `Summed value looks ${rawGet >= rawGive ? 'even or better' : 'close'} (${rawGet.toFixed(0)} vs ${rawGive.toFixed(0)}), but ` : ''}the starting lineup changes by ${res.lineupRos.delta >= 0 ? '+' : ''}${res.lineupRos.delta.toFixed(1)} FP/week${nonStart ? ` and ${nonStart} of ${gotP.length} incoming players would not start` : ''}. One lineup slot cannot be filled by two bench players.` });
     }
     const cap = lg.rosterCap; if (cap && ta.playerIds.length > cap) res.flags.push({ type: 'roster', severity: 'medium', text: `${tb.name} would hold ${ta.playerIds.length} players; roster capacity is ${cap}. Someone must be dropped.` });
     return res;
@@ -540,7 +550,7 @@ export function suggestTrades(lg, myId, A = DEFAULTS, base, opts = {}) {
   ideas.sort((x, y) => y.score - x.score);
   for (const i of ideas) {
     const T = i.target, C = i.centerpiece;
-    i.whyMe = `${T.name} (${T.tier}, ${T.est.lock.toFixed(1)} locked FP) would start for you and lifts your best lineup by ${i.myLineup.toFixed(1)} FP/week after the outgoing pieces are removed. Roster-context dynasty change: ${i.myDynasty >= 0 ? '+' : ''}${i.myDynasty.toFixed(0)}.`;
+    i.whyMe = `${T.name} (${T.tier}, ${T.est.lock.toFixed(1)} ${A.fpLabel || 'locked FP'}) would start for you and lifts your best lineup by ${i.myLineup.toFixed(1)} FP/week after the outgoing pieces are removed. Roster-context dynasty change: ${i.myDynasty >= 0 ? '+' : ''}${i.myDynasty.toFixed(0)}.`;
     const mode = i.contending ? 'is in the playoff picture, so lineup points now matter most' : i.rebuilding ? 'is unlikely to make the playoffs, so age and long-term value matter more than this season' : 'is on the bubble';
     i.whyThem = `${i.them.name} ${mode}. ${C.name}${C.age ? ` (age ${Math.floor(C.age)})` : ''} ${i.cStarts ? 'would start for them' : 'would not start for them right away'}; their lineup moves ${i.theirLineup >= 0 ? '+' : ''}${i.theirLineup.toFixed(1)} FP/week and their roster-context dynasty value ${i.theirDynasty >= 0 ? '+' : ''}${i.theirDynasty.toFixed(0)}.${i.sweetener ? ` The sweetener (${i.sweetener.label}) closes the gap without turning the offer into a pile of depth.` : ''}`;
   }

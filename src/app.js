@@ -74,7 +74,7 @@ function render() {
     ${lg ? `<label>My team <select id="me">${lg.teams.map((t) => `<option value="${t.rosterId}" ${t.rosterId === S.myId ? 'selected' : ''}>${esc(t.name)} (#${t.rosterId})</option>`).join('')}</select></label>` : ''}
     <button id="sync" class="primary">${lg ? 'Re-sync' : 'Connect'}</button>
     <label class="live"><span><input type="checkbox" id="auto" ${S.auto ? 'checked' : ''}> Live refresh</span></label>
-    ${lg ? `<a class="btn" target="_blank" rel="noopener" href="https://sleeper.com/leagues/${encodeURIComponent(lg.leagueId)}/team">Set lineup in Sleeper ↗</a>` : ''}</div></header>
+    ${lg ? `<a class="btn" target="_blank" rel="noopener" href="https://sleeper.com/leagues/${encodeURIComponent(lg.leagueId)}/team">Set lineup in Sleeper ↗</a>` : ''}<a class="btn" href="football/">Football ↗</a></div></header>
   ${S.status ? `<div class="banner" id="status">${esc(S.status)}</div>` : ''}${S.error ? `<div class="banner bad">${esc(S.error)}</div>` : ''}
   ${failed.length ? `<div class="banner warn"><b>Partial data:</b> ${failed.map((c) => esc(c.label)).join(', ')} could not be loaded. Affected estimates are marked or left blank — see Model &amp; Data.</div>` : ''}
   ${lg ? `<nav>${TABS.map(([k, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}">${l}</button>`).join('')}</nav><main>${VIEW[S.tab]()}</main>` : S.status ? '' : '<main><div class="card"><p>Enter a Sleeper league ID and press Connect. Only Sleeper’s public read-only API is used — no login, and nothing is ever changed in your league.</p></div></main>'}

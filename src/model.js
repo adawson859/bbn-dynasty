@@ -119,6 +119,17 @@ export function projectPlayer(p, scoring, A = DEFAULTS) {
   else if (inj === 'OUT') { availNow = A.availOut; outW = A.outWeeks; injLabel = `Out (assumed ~${A.outWeeks} wks, return date unknown)`; }
   else if (inj === 'IR') { availNow = A.availIR; outW = A.irWeeks; injLabel = `IR (assumed ~${A.irWeeks} wks)`; }
   else if (inj === 'SUS') { availNow = A.availSus; outW = 1; injLabel = 'Suspended'; }
+  // Long-term absence: listed Out/IR and no games at all this season once the team has played 10+ → assume out for the year.
+  let longTerm = false, outBasis = inj ? 'default assumption for this status' : 'no injury designation';
+  if ((inj === 'OUT' || inj === 'IR') && !(p.cur?.gp > 0) && (p.teamGames || 0) >= 10) { longTerm = true; outW = 99; availNow = 0.02; injLabel = 'Out — no games this season; assumed out for the year'; outBasis = 'auto: listed out with 0 games played'; }
+  else if (inj === 'OUT' && (p.teamGames || 0) >= 10 && (p.cur?.gp || 0) / p.teamGames < 0.4) { outW = Math.max(outW, 6); availNow = Math.min(availNow, 0.1); injLabel = `Out — has missed most of the season; assumed ~${outW} more wks`; outBasis = 'auto: listed out, played under 40% of team games'; }
+  // Your own call always wins: weeks out (0 = healthy, 99 = rest of season)
+  if (p.outOverride != null && isFinite(p.outOverride)) {
+    outW = +p.outOverride; longTerm = outW >= 30; outBasis = 'your setting';
+    if (outW <= 0) { availNow = A.availHealthy; injLabel = 'Treated as healthy (your setting)'; }
+    else if (longTerm) { availNow = 0.02; injLabel = 'Out for the season (your setting)'; }
+    else { availNow = Math.min(availNow, outW < 1 ? A.availDTD : 0.05); injLabel = `Out ~${outW} wk${outW === 1 ? '' : 's'} (your setting)`; }
+  }
   // durability from games-played rate (Lock-In only needs one game a week, so the penalty is mild)
   let durability = 1, durBasis = 'no games-played history';
   const tg = (p.teamGames || 0) + (p.prev?.gp ? 41 : 0), g = gpCur + 0.5 * (p.prev?.gp || 0); // last season counts half
@@ -126,7 +137,7 @@ export function projectPlayer(p, scoring, A = DEFAULTS) {
   if (parts.length) basis += ` (${parts.join('; ')})`;
   if (durBasis.includes('/')) durBasis = durBasis.replace(/^([\d.]+)\/(\d+)/, (m, a, b) => `${a} of ${b} weighted`);
   const lock = fppg != null ? fppg + A.lockInSkill * sd : null;
-  return { fppg, lo, hi, basis, source, sd, sdBasis, lock, availNow, outWeeks: outW, injLabel, durability, durBasis, fpProj, fpCur, fpPrev, gpCur };
+  return { longTerm, outBasis, fppg, lo, hi, basis, source, sd, sdBasis, lock, availNow, outWeeks: outW, injLabel, durability, durBasis, fpProj, fpCur, fpPrev, gpCur };
 }
 
 // rest-of-season weekly availability: the injury absence only costs the assumed weeks, not the whole season
@@ -241,11 +252,13 @@ export function teamLineup(team, lg, A = DEFAULTS, mode = 'now', yearOffset = 0)
     const e = p.est;
     let v = null;
     if (e.lock != null && startable(team, p.id, A)) {
-      const avail = yearOffset > 0 ? A.availHealthy * e.durability : mode === 'now' ? e.availNow : availROS(e, lg.weeksLeft, A);
+      const healthy = A.availHealthy * e.durability, wk = typeof mode === 'number';
+      // mode: 'now' | 'ros' (season average) | 'healthy' (everyone available) | k (k weeks from now, using each player's assumed return)
+      const avail = yearOffset > 0 || mode === 'healthy' ? healthy : mode === 'now' ? e.availNow : wk ? (mode < e.outWeeks ? Math.min(e.availNow, healthy) : healthy) : availROS(e, lg.weeksLeft, A);
       const age = p.age != null ? ageMult(p.age + yearOffset, A.ageCurveStrength) / ageMult(p.age, A.ageCurveStrength) : Math.pow(0.97, yearOffset);
       const L = e.lock * age, R = lg.repl ?? 0;
       // this week: strict expected value. Rest of season / future: a replacement-level player covers absences.
-      v = mode === 'now' && yearOffset === 0 ? L * avail : L - (1 - avail) * Math.max(0, L - R);
+      v = (mode === 'now' && yearOffset === 0) || (wk && avail < 0.5) ? L * avail : L - (1 - avail) * Math.max(0, L - R);
     }
     return { id: p.id, name: p.name, positions: p.positions, v, ref: p };
   });
@@ -256,7 +269,7 @@ export function teamLineup(team, lg, A = DEFAULTS, mode = 'now', yearOffset = 0)
 export function teamWeekly(team, lg, A = DEFAULTS, draws = 80) {
   const r = rng(A.seed + 7919);
   const ps = team.playerIds.map((id) => lg.players.get(id)).filter((p) => p && p.est.lock != null && startable(team, p.id, A));
-  const av = ps.map((p) => availROS(p.est, lg.weeksLeft, A));
+  const av = ps.map((p) => A.availHealthy * p.est.durability); // full-health baseline; injuries are layered on week by week in teamSimInputs
   const scores = [];
   for (let d = 0; d < draws; d++) {
     const pool = [];
@@ -297,12 +310,12 @@ export function simulateSeason(teams, schedule, A = DEFAULTS) {
   for (let s = 0; s < sims; s++) {
     const shock = teams.map(() => 1 + A.teamUncertainty * r.normal());
     const w = teams.map((t) => t.wins + 0.5 * (t.ties || 0)), pf = teams.map((t) => t.pf || 0), mp = teams.map((t) => t.maxPf || 0);
-    const draw = (i) => teams[i].mean * shock[i] + teams[i].sd * r.normal();
-    for (const week of schedule) {
+    const draw = (i, k) => (teams[i].means?.[Math.min(k, teams[i].means.length - 1)] ?? teams[i].mean) * shock[i] + teams[i].sd * r.normal();
+    for (let k = 0; k < schedule.length; k++) { const week = schedule[k];
       const sc = new Array(n).fill(null);
       for (const [a, b] of week) {
         const i = idx.get(a), j = idx.get(b); if (i == null || j == null) continue;
-        sc[i] = draw(i); sc[j] = draw(j);
+        sc[i] = draw(i, k); sc[j] = draw(j, k);
         if (sc[i] > sc[j]) w[i]++; else if (sc[j] > sc[i]) w[j]++; else { w[i] += 0.5; w[j] += 0.5; }
       }
       for (let i = 0; i < n; i++) if (sc[i] != null) { pf[i] += sc[i]; mp[i] += sc[i] * A.maxPfUplift; }
@@ -310,9 +323,9 @@ export function simulateSeason(teams, schedule, A = DEFAULTS) {
     const order = teams.map((_, i) => i).sort((a, b) => w[b] - w[a] || pf[b] - pf[a]);
     const po = order.slice(0, nPO), lot = order.slice(nPO);
     // playoffs: 1v4, 2v3, final + 3rd place game
-    const game = (a, b) => (draw(a) >= draw(b) ? [a, b] : [b, a]);
+    const game = (a, b, k) => (draw(a, k) >= draw(b, k) ? [a, b] : [b, a]), K = schedule.length;
     let places;
-    if (nPO === 4) { const [w1, l1] = game(po[0], po[3]), [w2, l2] = game(po[1], po[2]); const [c, ru] = game(w1, w2), [t3, t4] = game(l1, l2); places = [c, ru, t3, t4]; }
+    if (nPO === 4) { const [w1, l1] = game(po[0], po[3], K), [w2, l2] = game(po[1], po[2], K); const [c, ru] = game(w1, w2, K + 1), [t3, t4] = game(l1, l2, K + 1); places = [c, ru, t3, t4]; }
     else places = po;
     const slotOf = new Array(n).fill(0);
     places.forEach((t, k) => { slotOf[t] = n - k; }); // champion picks last
@@ -360,8 +373,25 @@ export function pickValue(pick, simByRoster, rankValue, lg, A = DEFAULTS) {
 export function packageValue(values, A = DEFAULTS) { return [...values].sort((a, b) => b - a).reduce((s, v, k) => s + v * Math.pow(A.consolidation, k), 0); }
 
 // ---------- league state helpers ----------
+// Best legal lineup for each remaining week (index 0 = this week … through two playoff weeks), given who can actually play.
+export function weeklyPath(team, lg, A = DEFAULTS) {
+  const n = (lg.weeksLeft || 0) + 2, memo = new Map(), weeks = [];
+  const ps = team.playerIds.map((id) => lg.players.get(id)).filter(Boolean);
+  for (let k = 0; k < n; k++) {
+    const sig = ps.filter((p) => k < p.est.outWeeks).map((p) => p.id).join(',');
+    if (!memo.has(sig)) memo.set(sig, teamLineup(team, lg, A, k).total);
+    weeks.push(memo.get(sig));
+  }
+  return { weeks, healthy: teamLineup(team, lg, A, 'healthy').total };
+}
+
 export function teamSimInputs(lg, A = DEFAULTS, teamsOverride) {
-  return (teamsOverride || lg.teams).map((t) => { const wk = teamWeekly(t, lg, A); const st = lg.standings.get(t.rosterId) || {}; return { rosterId: t.rosterId, mean: wk.mean, sd: wk.sd, wins: st.wins || 0, losses: st.losses || 0, ties: st.ties || 0, pf: st.pf || 0, maxPf: st.maxPf || 0 }; });
+  return (teamsOverride || lg.teams).map((t) => {
+    const wk = teamWeekly(t, lg, A), st = lg.standings.get(t.rosterId) || {}, path = weeklyPath(t, lg, A);
+    // week-by-week expected score: full-health simulation, shifted by who is actually available that week
+    const means = path.weeks.map((x) => wk.mean + x - path.healthy), avg = means.slice(0, Math.max(1, lg.weeksLeft)).reduce((a, b) => a + b, 0) / Math.max(1, Math.min(means.length, lg.weeksLeft || 1));
+    return { rosterId: t.rosterId, mean: avg, fullMean: wk.mean, means, sd: wk.sd, wins: st.wins || 0, losses: st.losses || 0, ties: st.ties || 0, pf: st.pf || 0, maxPf: st.maxPf || 0 };
+  });
 }
 export function runForecast(lg, A = DEFAULTS, teamsOverride) {
   const inputs = teamSimInputs(lg, A, teamsOverride);

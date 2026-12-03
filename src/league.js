@@ -53,7 +53,7 @@ export function buildLeague(raw, A = DEFAULTS, user = {}, today = new Date()) {
       yearsExp: meta.years_exp ?? emb.years_exp ?? null, injury: meta.injury_status ?? emb.injury_status ?? null, injuryNote: [meta.injury_body_part, meta.injury_notes].filter(Boolean).join(' — ') || null,
       proj: hasProj ? ps : null, cur: cs && num(cs.gp) > 0 ? cs : null, prev: pvs && num(pvs.gp) > 0 ? pvs : null,
       games: g.map((x) => x.fp), weekGames: g.filter((x) => x.week === curWeek).sort((a, b) => String(a.date).localeCompare(String(b.date))), newsUpdated: meta.news_updated || null, injuryStart: meta.injury_start_date || null, sleeperStatus: meta.status || null, bonusPerGame: g.length ? g.reduce((s, x) => s + x.bonus, 0) / g.length : 0, teamGames: teamGames[meta.team || emb.team] || 0,
-      override: ov?.v ?? null, overrideSource: ov?.src ?? null, adpDynasty: ps?.adp_dynasty && ps.adp_dynasty < 900 ? ps.adp_dynasty : null,
+      outOverride: user.injury?.[id] ?? null, override: ov?.v ?? null, overrideSource: ov?.src ?? null, adpDynasty: ps?.adp_dynasty && ps.adp_dynasty < 900 ? ps.adp_dynasty : null,
     });
   }
   const players = buildEstimates(list, scoring, A);

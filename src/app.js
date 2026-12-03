@@ -1,4 +1,4 @@
-import { DEFAULTS, runForecast, teamLineup, teamDynastyValue, pickValue, evaluateTrade, suggestTrades, lineupUpgrades, parseProjectionCsv, optimizeLineup } from './model.js';
+import { weeklyPath, DEFAULTS, runForecast, teamLineup, teamDynastyValue, pickValue, evaluateTrade, suggestTrades, lineupUpgrades, parseProjectionCsv, optimizeLineup } from './model.js';
 import { buildLeague, BBN_LEAGUE_ID, BBN_BASELINES } from './league.js';
 import { syncLeague } from './sleeper.js';
 import { buildBriefing, askAssistant } from './assistant.js';
@@ -9,7 +9,7 @@ const load = () => { try { return JSON.parse(localStorage.getItem(LS)) || {}; } 
 const saved = load();
 const S = {
   leagueId: saved.leagueId || BBN_LEAGUE_ID, myId: saved.myId ?? 1, A: { ...DEFAULTS, ...(saved.A || {}) },
-  user: { overrides: {}, corrections: {}, baselines: null, ...(saved.user || {}) }, grok: { baseUrl: 'https://api.x.ai/v1', model: '', apiKey: '', ...(saved.grok || {}) },
+  user: { overrides: {}, corrections: {}, baselines: null, injury: {}, ...(saved.user || {}) }, outTeam: null, grok: { baseUrl: 'https://api.x.ai/v1', model: '', apiKey: '', ...(saved.grok || {}) },
   auto: saved.auto ?? true, tab: 'dash', raw: null, coverage: [], lg: null, fc: null, ideas: null, status: '', error: '',
   trade: { a: null, b: null, aGives: { players: [], picks: [] }, bGives: { players: [], picks: [] }, incoming: false, result: null },
   pl: { q: '', filter: 'mine', sort: 'dv', dir: -1 }, chat: [],
@@ -29,6 +29,8 @@ const P = (id) => S.lg.players.get(id);
 const T = (rid) => S.lg.teams.find((t) => t.rosterId === rid);
 const tag = (text, kind = '') => `<span class="tag ${kind}">${esc(text)}</span>`;
 const injTag = (p) => (p.injury ? tag(p.injury, /out|ir/i.test(p.injury) ? 'bad' : 'warn') : '');
+const face = (p) => `<span class="face"><i>${esc(p.name.split(' ').map((w) => w[0]).slice(0, 2).join(''))}</i><img alt="" loading="lazy" src="https://sleepercdn.com/content/nba/players/thumb/${encodeURIComponent(p.id)}.jpg" onerror="if(!this.dataset.f){this.dataset.f=1;this.src=this.src.replace('/thumb','')}else this.remove()"></span>`;
+const pface = (p) => `<span class="pf">${face(p)}<span>${pname(p)}</span></span>`;
 const pname = (p) => `<b>${esc(p.name)}</b> <span class="mut">${esc(p.positions.join('/'))}${p.nbaTeam ? ' · ' + esc(p.nbaTeam) : ''}</span> ${injTag(p)}`;
 const ago = (ms) => { if (!ms) return ''; const h = (Date.now() - ms) / 36e5; return h < 1 ? 'just now' : h < 48 ? `${Math.round(h)}h ago` : `${Math.round(h / 24)}d ago`; };
 const distBars = (before, after) => { const mx = Math.max(...before, ...(after || [0]), 0.01); return `<div class="dist">${before.map((b, i) => `<div class="dcol" title="Pick ${i + 1}: ${pct(b)}${after ? ' → ' + pct(after[i]) : ''}"><div class="dbars"><i class="b0" style="height:${(b / mx) * 100}%"></i>${after ? `<i class="b1" style="height:${(after[i] / mx) * 100}%"></i>` : ''}</div><span>${i + 1}</span></div>`).join('')}</div>`; };
@@ -62,16 +64,17 @@ setInterval(() => { if (S.auto && S.raw && !document.hidden) sync(true); }, 1200
 document.addEventListener('visibilitychange', () => { if (S.auto && S.raw && !document.hidden && Date.now() - new Date(S.raw.syncedAt) > 120000) sync(true); });
 
 // ---------- views ----------
-const TABS = [['dash', 'Dashboard'], ['week', 'This Week'], ['players', 'Players'], ['trade', 'Trade Studio'], ['picks', 'Picks'], ['ideas', 'Star Ideas'], ['news', 'News'], ['ai', 'Assistant'], ['model', 'Model & Data']];
+const TABS = [['dash', 'Dashboard'], ['week', 'This Week'], ['outlook', 'Season Outlook'], ['players', 'Players'], ['trade', 'Trade Studio'], ['picks', 'Picks'], ['ideas', 'Star Ideas'], ['news', 'News'], ['ai', 'Assistant'], ['model', 'Model & Data']];
 
 function render() {
   const lg = S.lg, failed = S.coverage.filter((c) => !c.ok);
   $('#app').innerHTML = `
-  <header><div class="brand"><h1>${esc(lg?.name || 'BBN Dynasty')} <small>valuation desk</small></h1><div class="mut">${lg ? `Season ${lg.season} · Week ${lg.curWeek} · synced ${new Date(S.raw.syncedAt).toLocaleString()} · read-only` : 'Not synced yet'}</div></div>
+  <header><div class="brand"><div class="crest">BBN</div><div><h1>${esc(lg?.name || 'BBN Dynasty')} <small>Front Office</small></h1><div class="mut">${lg ? `${esc(T(S.myId)?.name || '')} · Season ${lg.season} · Week ${lg.curWeek} · synced ${new Date(S.raw.syncedAt).toLocaleTimeString()} · read-only ${S.auto ? '<span class="livedot"></span>live' : ''}` : 'Not synced yet'}</div></div></div>
     <div class="conn"><label>Sleeper league ID <input id="lid" value="${esc(S.leagueId)}" inputmode="numeric"></label>
     ${lg ? `<label>My team <select id="me">${lg.teams.map((t) => `<option value="${t.rosterId}" ${t.rosterId === S.myId ? 'selected' : ''}>${esc(t.name)} (#${t.rosterId})</option>`).join('')}</select></label>` : ''}
     <button id="sync" class="primary">${lg ? 'Re-sync' : 'Connect'}</button>
-    <label class="live"><span><input type="checkbox" id="auto" ${S.auto ? 'checked' : ''}> Live: auto-refresh every 2 min</span></label></div></header>
+    <label class="live"><span><input type="checkbox" id="auto" ${S.auto ? 'checked' : ''}> Live refresh</span></label>
+    ${lg ? `<a class="btn" target="_blank" rel="noopener" href="https://sleeper.com/leagues/${encodeURIComponent(lg.leagueId)}/team">Set lineup in Sleeper ↗</a>` : ''}</div></header>
   ${S.status ? `<div class="banner" id="status">${esc(S.status)}</div>` : ''}${S.error ? `<div class="banner bad">${esc(S.error)}</div>` : ''}
   ${failed.length ? `<div class="banner warn"><b>Partial data:</b> ${failed.map((c) => esc(c.label)).join(', ')} could not be loaded. Affected estimates are marked or left blank — see Model &amp; Data.</div>` : ''}
   ${lg ? `<nav>${TABS.map(([k, l]) => `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}">${l}</button>`).join('')}</nav><main>${VIEW[S.tab]()}</main>` : S.status ? '' : '<main><div class="card"><p>Enter a Sleeper league ID and press Connect. Only Sleeper’s public read-only API is used — no login, and nothing is ever changed in your league.</p></div></main>'}
@@ -92,14 +95,14 @@ VIEW.dash = () => {
   return `
   <div class="kpis">
     <div class="kpi"><span>Official record</span><b>${st.wins}-${st.losses}${st.ties ? '-' + st.ties : ''}</b><small>weeks ${lg.firstOfficial}+ only · ${st.recordBasis}</small></div>
-    <div class="kpi"><span>Best lineup, typical week</span><b>${f0(inp.mean)}</b><small>± ${f0(inp.sd)} FP (simulated)</small></div>
+    <div class="kpi"><span>Available lineup, avg week</span><b>${f0(inp.mean)}</b><small>± ${f0(inp.sd)} · ${f0(inp.fullMean)} at full strength</small></div>
     <div class="kpi"><span>Playoff probability</span><b>${pct(sim.playoffProb)}</b><small>${f1(sim.expWins)} expected wins</small></div>
     <div class="kpi"><span>Own 1st: expected slot</span><b>${sim.expSlot.toFixed(2)}</b><small>${pct(sim.firstPickProb)} chance at pick 1</small></div>
   </div>
   <div class="grid2">
   <section class="card"><h2>Projected best lineup — this week</h2><p class="mut">Legal 9-slot optimum using this week’s availability. Total ${f1(lu.total)} expected FP (rest-of-season lineup: ${f1(luR.total)}).</p>
     <div class="tw"><table><thead><tr><th>Slot</th><th>Player</th><th class="n">Locked FP</th><th class="n">Avail.</th></tr></thead><tbody>
-    ${lu.starters.map((s) => `<tr><td>${s.slot}</td><td>${s.player ? pname(s.player.ref) : '<span class="mut">empty</span>'}</td><td class="n">${f1(s.player?.ref.est.lock)}</td><td class="n">${s.player ? pct(s.player.ref.est.availNow) : ''}</td></tr>`).join('')}
+    ${lu.starters.map((s) => `<tr><td>${s.slot}</td><td>${s.player ? pface(s.player.ref) : '<span class="mut">empty</span>'}</td><td class="n">${f1(s.player?.ref.est.lock)}</td><td class="n">${s.player ? pct(s.player.ref.est.availNow) : ''}</td></tr>`).join('')}
     </tbody></table></div>
     <details><summary>Bench (${bench.length})</summary><div class="tw"><table><tbody>${bench.map((p) => `<tr><td>${pname(p)} ${me.taxi.includes(p.id) ? tag('taxi') : ''}</td><td class="n">${f1(p.est.lock)}</td><td class="n">${pct(p.est.availNow)}</td></tr>`).join('')}</tbody></table></div></details>
   </section>
@@ -114,7 +117,7 @@ VIEW.dash = () => {
   <div class="grid2">
   <section class="card"><h2>Players who would materially improve your starters</h2><p class="mut">Gain to your best rest-of-season lineup if the player were simply added. Cost is ignored here — see Star Ideas for offers.</p>
     <div class="tw"><table><thead><tr><th>Player</th><th>Team</th><th class="n">Locked FP</th><th class="n">Lineup gain</th></tr></thead><tbody>
-    ${ups.map((u) => `<tr><td>${pname(u.player)} ${tag(u.player.tier)}</td><td>${esc(u.team.name)}</td><td class="n">${f1(u.player.est.lock)}</td><td class="n pos">+${f1(u.gain)}/wk</td></tr>`).join('') || '<tr><td colspan="4" class="mut">No one clears +1 FP/week.</td></tr>'}</tbody></table></div>
+    ${ups.map((u) => `<tr><td>${pface(u.player)} ${tag(u.player.tier)}</td><td>${esc(u.team.name)}</td><td class="n">${f1(u.player.est.lock)}</td><td class="n pos">+${f1(u.gain)}/wk</td></tr>`).join('') || '<tr><td colspan="4" class="mut">No one clears +1 FP/week.</td></tr>'}</tbody></table></div>
   </section>
   <section class="card"><h2>Your picks</h2>${picksTable(lg.picks.filter((p) => p.ownerRosterId === S.myId), S.fc.sim)}</section></div>`;
 };
@@ -140,12 +143,34 @@ VIEW.week = () => {
     ${setIds.size ? (changes.length ? `<p><b>Suggested changes vs. your current Sleeper lineup:</b> start ${changes.map((s) => `<b>${esc(s.player.name)}</b> (${s.slot})`).join(', ')}${benchSet.length ? `; sit ${benchSet.map((p) => `<b>${esc(p.name)}</b>`).join(', ')}` : ''}.</p>` : '<p class="pos">Your current Sleeper lineup already matches the model’s optimum.</p>') : '<p class="mut">Current Sleeper lineup not available for comparison.</p>'}
     <p class="mut">Lock-In guide: with <i>n</i> games left this week after the one just played, lock that score only if it beats the threshold. Thresholds come from each player’s mean and game-to-game spread (optimal-stopping rule). The NBA schedule is not in Sleeper’s public feed, so check games remaining in the app.</p>
     <div class="tw"><table><thead><tr><th>Slot</th><th>Player</th><th class="n">Mean</th><th class="n">± SD</th><th>Games this week (FP)</th><th class="n">Lock if ≥ (1 left)</th><th class="n">(2 left)</th><th class="n">(3 left)</th></tr></thead><tbody>
-    ${lu.starters.map((s) => { const p = s.player?.ref; if (!p) return `<tr><td>${s.slot}</td><td colspan="7" class="mut">empty — no eligible healthy player</td></tr>`; const e = p.est; return `<tr><td>${s.slot}</td><td>${pname(p)}</td><td class="n">${f1(e.fppg)}</td><td class="n">${f1(e.sd)}</td><td>${p.weekGames.map((g) => `<span class="chip" title="${esc(g.date)}">${f1(g.fp)}</span>`).join(' ') || '<span class="mut">none yet</span>'}</td>${[1, 2, 3].map((n) => `<td class="n">${f1(e.fppg + c[n] * e.sd)}</td>`).join('')}</tr>`; }).join('')}</tbody></table></div>
+    ${lu.starters.map((s) => { const p = s.player?.ref; if (!p) return `<tr><td>${s.slot}</td><td colspan="7" class="mut">empty — no eligible healthy player</td></tr>`; const e = p.est; return `<tr><td>${s.slot}</td><td>${pface(p)}</td><td class="n">${f1(e.fppg)}</td><td class="n">${f1(e.sd)}</td><td>${p.weekGames.map((g) => `<span class="chip" title="${esc(g.date)}">${f1(g.fp)}</span>`).join(' ') || '<span class="mut">none yet</span>'}</td>${[1, 2, 3].map((n) => `<td class="n">${f1(e.fppg + c[n] * e.sd)}</td>`).join('')}</tr>`; }).join('')}</tbody></table></div>
   </section>
   <div class="grid2"><section class="card"><h2>Free agents worth a look</h2><p class="mut">Unrostered players ranked by what they would add to your rest-of-season starting lineup.</p>
     <div class="tw"><table><thead><tr><th>Player</th><th class="n">FPPG</th><th class="n">Lineup gain</th><th>Basis</th></tr></thead><tbody>${fa.map((x) => `<tr><td>${pname(x.p)}</td><td class="n">${f1(x.p.est.fppg)}</td><td class="n ${cls(x.gain)}">${sgn(x.gain)}</td><td class="mut sm">${esc(x.p.est.basis)}</td></tr>`).join('') || '<tr><td colspan="4" class="mut">No free agent would raise your starting lineup right now.</td></tr>'}</tbody></table></div></section>
   <section class="card"><h2>If you need a roster spot</h2><p class="mut">Lowest dynasty value among your non-starters (${me.playerIds.length}/${lg.rosterCap} roster spots used). A suggestion to weigh, not a verdict.</p>
     <div class="tw"><table><tbody>${dropC.map((p) => `<tr><td>${pname(p)}</td><td class="n">DV ${f0(p.dv)}</td><td class="n">${f1(p.est.fppg)} FPPG</td></tr>`).join('')}</tbody></table></div></section></div>`;
+};
+
+VIEW.outlook = () => {
+  const lg = S.lg, sel = T(S.outTeam) ? S.outTeam : S.myId, team = T(sel);
+  const rows = lg.teams.map((t) => { const p = weeklyPath(t, lg, S.A), n = Math.max(1, lg.weeksLeft); const out = t.playerIds.map(P).filter((x) => x && x.est.lock != null && x.est.outWeeks >= 1 && x.est.lock > lg.repl); return { t, p, now: p.weeks[0], avg: p.weeks.slice(0, n).reduce((a, b) => a + b, 0) / n, full: p.healthy, out }; });
+  const mx = Math.max(...rows.map((r) => r.full));
+  const r = rows.find((x) => x.t.rosterId === sel), wkMax = Math.max(r.full, ...r.p.weeks), wkMin = Math.min(...r.p.weeks) * 0.9;
+  const luNow = teamLineup(team, lg, S.A, 0), luFull = teamLineup(team, lg, S.A, 'healthy');
+  const lineup = (lu, other) => `<div class="tw"><table><tbody>${lu.starters.map((s) => `<tr class="${s.player && !other.startIds.has(s.player.id) ? 'diff' : ''}"><td>${s.slot}</td><td>${s.player ? pface(s.player.ref) : '<span class="mut">empty</span>'}</td><td class="n">${f1(s.player?.ref.est.lock)}</td></tr>`).join('')}<tr><td></td><td><b>Lineup total</b></td><td class="n"><b>${f1(lu.total)}</b></td></tr></tbody></table></div>`;
+  const hurt = team.playerIds.map(P).filter((p) => p && (p.injury || p.est.outWeeks > 0 || S.user.injury[p.id] != null)).sort((a, b) => (b.est.lock || 0) - (a.est.lock || 0));
+  const opts = [['', 'Auto'], [0, 'Healthy'], [1, '1 wk'], [2, '2 wks'], [3, '3 wks'], [4, '4 wks'], [6, '6 wks'], [8, '8 wks'], [12, '12 wks'], [99, 'Rest of season']];
+  return `<section class="card"><h2>Who can actually play — league view</h2><p class="mut">Each team’s best legal lineup from the players available, against what the roster would score at full health. “On the shelf” is the weekly production sitting on injured players right now. Season forecasts everywhere in the app use the week-by-week numbers, not the full-strength ones.</p>
+  <div class="tw"><table><thead><tr><th>Team</th><th class="n">Available now</th><th class="n">Rest-of-season avg</th><th class="n">Full strength</th><th class="n">On the shelf</th><th>Strength</th><th>Starter-level players out</th></tr></thead><tbody>
+  ${[...rows].sort((a, b) => b.avg - a.avg).map((x) => `<tr class="${x.t.rosterId === S.myId ? 'me' : ''}"><td><b>${esc(x.t.name)}</b></td><td class="n">${f1(x.now)}</td><td class="n"><b>${f1(x.avg)}</b></td><td class="n">${f1(x.full)}</td><td class="n ${x.full - x.now > 3 ? 'neg' : ''}">${f1(Math.max(0, x.full - x.now))}</td><td><div class="meter"><i style="width:${(x.full / mx) * 100}%"></i><b style="width:${(x.now / mx) * 100}%"></b></div></td><td class="sm">${x.out.map((p) => `${esc(p.name)} <span class="mut">(${p.est.longTerm ? 'season' : '~' + p.est.outWeeks + ' wk'})</span>`).join(', ') || '<span class="mut">none</span>'}</td></tr>`).join('')}</tbody></table></div></section>
+  <section class="card"><div class="ihead"><h2>Week-by-week projection</h2><label>Team <select id="outTeam">${lg.teams.map((t) => `<option value="${t.rosterId}" ${t.rosterId === sel ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label></div>
+  <p class="mut">Best available lineup for each remaining week as injured players are assumed to return. The line marks full strength (${f1(r.full)}).</p>
+  <div class="weeks" style="--full:${((r.full - wkMin) / (wkMax - wkMin)) * 100}%">${r.p.weeks.map((v, k) => `<div class="wk"><span>${f0(v)}</span><i style="height:${Math.max(4, ((v - wkMin) / (wkMax - wkMin)) * 100)}%" class="${v < r.full - 3 ? 'short' : ''}"></i><em>${lg.curWeek + k >= lg.playoffStart ? 'PO' : 'W' + (lg.curWeek + k)}</em></div>`).join('')}</div></section>
+  <div class="grid2"><section class="card"><h2>Best available lineup — this week</h2>${lineup(luNow, luFull)}</section><section class="card"><h2>Full-strength lineup</h2><p class="mut sm">Highlighted rows differ from the other lineup.</p>${lineup(luFull, luNow)}</section></div>
+  <section class="card"><h2>Injury assumptions — ${esc(team.name)}</h2><p class="mut">Sleeper gives a status but no return date, so the weeks out are assumptions. Set what you know and every projection, trade and pick forecast updates. Dynasty value beyond this season is not reduced.</p>
+  <div class="tw"><table><thead><tr><th>Player</th><th>Sleeper status</th><th class="n">GP</th><th class="n">Locked FP</th><th>Model treats as</th><th>Your call</th></tr></thead><tbody>
+  ${hurt.map((p) => `<tr><td>${pface(p)}</td><td class="sm">${esc(p.injuryNote || p.injury || '—')}</td><td class="n">${p.est.gpCur}${p.teamGames ? '/' + p.teamGames : ''}</td><td class="n">${f1(p.est.lock)}</td><td class="sm">${esc(p.est.injLabel)}<div class="mut">${esc(p.est.outBasis)}</div></td><td><select data-out="${p.id}">${opts.map(([v, l]) => `<option value="${v}" ${String(S.user.injury[p.id] ?? '') === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select></td></tr>`).join('') || '<tr><td colspan="6" class="mut">No injury designations on this roster.</td></tr>'}</tbody></table></div>
+  <details><summary>Mark a player with no designation as out</summary><p class="mut sm">Pick anyone on this roster.</p><div class="row"><select id="outAdd">${team.playerIds.map(P).filter((p) => p && !hurt.includes(p)).map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select><button id="outAddGo">Mark out for the season</button></div></details></section>`;
 };
 
 VIEW.players = () => {
@@ -318,6 +343,7 @@ document.addEventListener('click', async (e) => {
   if (t.dataset.idea) { const x = S.ideas[+t.dataset.idea].trade; Object.assign(S.trade, JSON.parse(JSON.stringify(x)), { incoming: false }); S.trade.result = evaluateTrade(S.lg, S.trade, S.A, S.fc); S.tab = 'trade'; render(); return window.scrollTo(0, 0); }
   if (t.dataset.undo) { const x = (S.lg.raw.transactions || []).filter((y) => y.type === 'trade' && y.status === 'complete').sort((a, b) => b.created - a.created)[+t.dataset.undo]; const [ra, rb] = x.roster_ids; const has = (rid, id) => T(rid).playerIds.includes(id); const pk = (rid) => (x.draft_picks || []).filter((p) => p.owner_id === rid).map((p) => `${p.season}-${p.round}-${p.roster_id}`).filter((k) => S.lg.picks.some((q) => q.key === k && q.ownerRosterId === rid)); Object.assign(S.trade, { a: ra, b: rb, incoming: false, aGives: { players: Object.entries(x.adds).filter(([id, v]) => v === ra && has(ra, id)).map(([id]) => id), picks: pk(ra) }, bGives: { players: Object.entries(x.adds).filter(([id, v]) => v === rb && has(rb, id)).map(([id]) => id), picks: pk(rb) } }); S.trade.result = evaluateTrade(S.lg, S.trade, S.A, S.fc); render(); return window.scrollTo(0, 0); }
   if (t.id === 'csvgo') { const file = $('#csvfile').files[0]; const text = file ? await file.text() : $('#csv').value; const { matched, unmatched } = parseProjectionCsv(text, S.lg.players); for (const [id, v] of Object.entries(matched)) S.user.overrides[id] = { v, src: 'csv' }; persist(); recompute(); render(); $('#csvmsg').textContent = `Imported ${Object.keys(matched).length}; not matched: ${unmatched.length ? unmatched.slice(0, 8).join(', ') : 'none'}`; return; }
+  if (t.id === 'outAddGo') { S.user.injury[$('#outAdd').value] = 99; persist(); recompute(); return render(); }
   if (t.id === 'ovclear') { S.user.overrides = {}; persist(); recompute(); return render(); }
   if (t.id === 'resetA') { S.A = { ...DEFAULTS }; persist(); recompute(); return render(); }
   if (t.id === 'copyBrief') { const b = buildBriefing(S.lg, S.fc, S.myId, S.A); try { await navigator.clipboard.writeText(b); $('#copymsg').textContent = `Copied (${b.length.toLocaleString()} characters). Paste it into Grok, then ask your question.`; } catch { $('#gQ').value = b; $('#copymsg').textContent = 'Clipboard blocked — the briefing is in the box below; select all and copy.'; } return; }
@@ -327,6 +353,8 @@ document.addEventListener('change', (e) => {
   const t = e.target, d = t.dataset;
   if (t.id === 'me') { S.myId = +t.value; S.trade.a = S.myId; persist(); recompute(); return render(); }
   if (t.id === 'auto') { S.auto = t.checked; persist(); return; }
+  if (t.id === 'outTeam') { S.outTeam = +t.value; return render(); }
+  if (d.out) { if (t.value === '') delete S.user.injury[d.out]; else S.user.injury[d.out] = +t.value; persist(); recompute(); return render(); }
   if (t.id === 'pf') { S.pl.filter = t.value; return render(); }
   if (t.id === 'incoming') { S.trade.incoming = t.checked; return render(); }
   if (t.id === 'lotMode') { S.A.lotteryMode = t.value; persist(); recompute(); return render(); }

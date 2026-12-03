@@ -9,7 +9,7 @@ const SLOTS = ['PG', 'SG', 'G', 'SF', 'PF', 'F', 'C', 'UTIL', 'UTIL'];
 const POS = [['PG'], ['SG'], ['PG', 'SG'], ['SF'], ['PF'], ['SF', 'PF'], ['C'], ['PF', 'C'], ['SG', 'SF']];
 
 // Synthetic 8-team league. fp[t][i] = FPPG of team t's i-th player (first 9 fill the 9 slots, the rest are bench).
-function league(fp, { injuries = {}, ages = {}, A = M.DEFAULTS } = {}) {
+function league(fp, { injuries = {}, ages = {}, A = M.DEFAULTS, teamGames = 0 } = {}) {
   const rosters = [], players = {}, proj = [];
   fp.forEach((team, t) => {
     const ids = team.map((v, i) => {
@@ -22,6 +22,7 @@ function league(fp, { injuries = {}, ages = {}, A = M.DEFAULTS } = {}) {
   });
   const matchups = {}; for (let w = 7; w <= 20; w++) matchups[w] = rosters.map((r, i) => ({ roster_id: r.roster_id, matchup_id: ((i + w) % 8 < 4 ? (i + w) % 8 : 7 - ((i + w) % 8)) + 1, points: 0 }));
   const raw = { league: { league_id: 'TEST', name: 'Test', season: '2026', sport: 'nba', scoring_settings: SCORING, roster_positions: [...SLOTS, 'BN', 'BN', 'BN', 'BN', 'BN'], settings: { playoff_week_start: 21, draft_rounds: 3, playoff_teams: 4, reserve_slots: 0, taxi_slots: 0 } }, rosters, users: rosters.map((r) => ({ user_id: r.owner_id, display_name: `Team${r.roster_id}` })), tradedPicks: [{ season: '2027', round: 1, roster_id: 2, owner_id: 5 }], state: { week: 7 }, drafts: [{ season: '2026', status: 'complete', draft_id: 'd' }], draftPicks: [], matchups, players, proj, statsCur: [], statsPrev: [], gameLogs: {} };
+  if (teamGames) raw.statsCur.push({ player_id: 'zz', team: 'AAA', stats: { gp: teamGames, pts: 10 } }); // tells the model how many games NBA team AAA has played
   return buildLeague(raw, A, {}, new Date('2026-12-03'));
 }
 const flat = (star = 24) => Array.from({ length: 8 }, () => [star, 24, 24, 24, 24, 24, 24, 24, 24, 20, 20, 18, 16]);
@@ -161,4 +162,27 @@ test('CSV import matches names (accents ignored) and reports misses', () => {
   const players = new Map([['1', { id: '1', name: 'Luka Dončić' }], ['2', { id: '2', name: 'Victor Wembanyama' }]]);
   const r = M.parseProjectionCsv('player,fppg\nLuka Doncic,41.2\nNobody Here,10\n"Victor Wembanyama",44', players);
   assert.deepEqual(r.matched, { 1: 41.2, 2: 44 }); assert.deepEqual(r.unmatched, ['Nobody Here']);
+});
+
+test('AVAILABLE STARTERS: a season-long absence is projected out, a short one returns, your call overrides', () => {
+  const season = M.projectPlayer({ injury: 'Out', proj: { pts: 60, gp: 1 }, teamGames: 20 }, SCORING); // listed out, 0 GP of 20
+  assert.ok(season.longTerm); assert.ok(season.outWeeks >= 30); assert.ok(season.availNow < 0.05);
+  const short = M.projectPlayer({ injury: 'Out', proj: { pts: 60, gp: 1 }, cur: { pts: 900, gp: 15 }, teamGames: 20 }, SCORING);
+  assert.ok(!short.longTerm); assert.equal(short.outWeeks, M.DEFAULTS.outWeeks);
+  assert.equal(M.projectPlayer({ injury: 'Out', proj: { pts: 60, gp: 1 }, teamGames: 20, outOverride: 0 }, SCORING).outWeeks, 0);
+  assert.ok(M.projectPlayer({ proj: { pts: 60, gp: 1 }, outOverride: 99 }, SCORING).longTerm, 'you can mark a healthy-listed player out for the year');
+});
+
+test('AVAILABLE STARTERS: weekly path uses who can play, and the season forecast follows it', () => {
+  const fp = flat(); fp[0][0] = 45;
+  const healthy = league(fp, { teamGames: 20 }), hurt = league(fp, { injuries: { 100: 'Out' }, teamGames: 20 }); // 0 of 20 games → out for the year
+  const t = hurt.teams[0], path = M.weeklyPath(t, hurt, A);
+  assert.equal(path.weeks.length, hurt.weeksLeft + 2);
+  assert.ok(path.healthy - path.weeks[0] > 10, 'full strength is well above what is available');
+  assert.ok(path.weeks.every((w) => Math.abs(w - path.weeks[0]) < 1e-9), 'he never comes back this season');
+  assert.ok(!M.teamLineup(t, hurt, A, 0).startIds.has('100'), 'the injured star is not listed as an available starter');
+  assert.ok(M.teamLineup(t, hurt, A, 'healthy').startIds.has('100'));
+  const a = M.runForecast(healthy, A).sim.get(1), b = M.runForecast(hurt, A).sim.get(1);
+  assert.ok(b.expWins < a.expWins - 0.5, `expected wins drop (${a.expWins.toFixed(1)} → ${b.expWins.toFixed(1)})`);
+  assert.ok(hurt.players.get('100').dv > 0.5 * healthy.players.get('100').dv, 'future seasons keep their value');
 });
